@@ -22,8 +22,7 @@ trên máy cá nhân, không dùng làm máy chủ thật.
 
 Mở Docker Desktop và đợi hiện **Engine running** rồi mới làm tiếp.
 
-Trên Windows, chạy các lệnh dưới đây trong **Git Bash** (cài kèm Git), riêng bước 4 dùng **PowerShell**.
-Trên macOS và Linux, dùng Terminal cho mọi bước.
+Trên Windows, chạy các lệnh dưới đây trong **Git Bash** (cài kèm Git). Trên macOS và Linux, dùng Terminal.
 
 ### Bước 1. Tải code
 
@@ -94,29 +93,65 @@ Lệnh đầu là phần lâu nhất và in nhiều dòng `warning`, đó là b�
 
 ### Bước 4. Tạo tài khoản admin
 
-Database nằm trên từng máy, nên **mỗi người tự tạo tài khoản admin của mình**; tài khoản trên máy người khác
-không dùng được. Trên Windows, mở PowerShell trong thư mục `canvas-lms`. Tắt bộ gõ tiếng Việt rồi chạy:
+Database nằm trên từng máy, nên mỗi máy phải tự tạo tài khoản. Lệnh này tạo admin mẫu và đặt tên trường là `CECS`:
 
 ```bash
-docker compose exec web bundle exec rake db:initial_setup
+docker compose exec -T \
+  -e CANVAS_LMS_ADMIN_EMAIL=admin@vinuni.edu.vn \
+  -e CANVAS_LMS_ADMIN_PASSWORD=admincecs123 \
+  -e CANVAS_LMS_ACCOUNT_NAME=CECS \
+  -e CANVAS_LMS_STATS_COLLECTION=opt_out \
+  web bundle exec rake db:initial_setup
 ```
 
-| Câu hỏi | Trả lời |
-|---|---|
-| `What email address...` / `Please confirm` | Email admin, nhập 2 lần giống hệt nhau. Ví dụ `admin@vinuni.edu.vn` |
-| `What password...` / `Please confirm` | Mật khẩu tự đặt, từ 8 ký tự, nhập 2 lần. Màn hình chỉ hiện dấu `*` |
-| `What do you want users to see as the account name?` | Tên trường, ví dụ `CECS` |
-| `Opt in / Only send anonymized data / Opt out completely` | Gõ `3` để không gửi số liệu về Instructure |
+Muốn dùng email và mật khẩu riêng thì sửa hai dòng `ADMIN` trước khi chạy.
 
-Email chỉ là tên đăng nhập trên máy bạn, không cần có thật. Không ghi mật khẩu vào repo này vì repo đang công khai.
+### Bước 5. Tạo tài khoản giảng viên và sinh viên
 
-### Bước 5. Mở Canvas
+Lệnh này tạo một khóa học thử, 3 giảng viên và 5 sinh viên. Chạy lại không tạo trùng.
+
+```bash
+docker compose exec -T web bundle exec rails runner - <<'EOF'
+abort "Chỉ dùng cho máy thử" unless Rails.env.development?
+acc = Account.default
+course = acc.courses.active.find_by(course_code: "CECS-THU")
+course ||= acc.courses.create!(name: "Khóa học thử CECS", course_code: "CECS-THU")
+course.offer! unless course.available?
+list = (1..3).map { |i| ["Giảng viên #{i}", "giangvien#{i}@cecs.test", "giangvien123", "TeacherEnrollment"] } +
+       (1..5).map { |i| ["Sinh viên #{i}", "sinhvien#{i}@cecs.test", "sinhvien123", "StudentEnrollment"] }
+list.each do |name, email, pass, type|
+  user = acc.pseudonyms.active.by_unique_id(email).first&.user
+  unless user
+    user = User.create!(name: name)
+    user.register!
+    user.pseudonyms.create!(unique_id: email, password: pass, password_confirmation: pass, account: acc)
+    user.communication_channels.create!(path: email) { |cc| cc.workflow_state = "active" }
+  end
+  course.enroll_user(user, type, enrollment_state: "active") unless course.enrollments.active.where(user_id: user, type: type).exists?
+  puts "OK #{email}"
+end
+EOF
+```
+
+### Tài khoản mẫu
+
+| Vai trò | Email | Mật khẩu |
+|---|---|---|
+| Admin | `admin@vinuni.edu.vn` | `admincecs123` |
+| Giảng viên | `giangvien1@cecs.test` đến `giangvien3@cecs.test` | `giangvien123` |
+| Sinh viên | `sinhvien1@cecs.test` đến `sinhvien5@cecs.test` | `sinhvien123` |
+
+Đây là tài khoản thử, chỉ có trong Canvas trên máy bạn, không phải tài khoản thật của VinUni. Repo này công khai nên ai cũng
+biết các mật khẩu trên: không dùng lại chúng ở nơi khác,
+và phải đổi hết nếu đưa Canvas lên mạng.
+
+### Bước 6. Mở Canvas
 
 ```bash
 docker compose restart web
 ```
 
-Mở http://localhost:3000 và đăng nhập bằng email, mật khẩu vừa tạo. Trang đầu tiên có thể tải chậm.
+Mở http://localhost:3000 và đăng nhập bằng một tài khoản mẫu ở trên. Trang đầu tiên có thể tải chậm.
 
 ### Tắt và bật lại
 
@@ -136,7 +171,6 @@ trong container `web`, xóa là phải làm lại bước 3. Xóa container `pos
 |---|---|
 | `Cannot connect to the Docker daemon` | Mở Docker Desktop, đợi **Engine running** |
 | `port is already allocated` | Cổng 3000 đang bận. Tắt chương trình đang dùng cổng đó rồi chạy lại `docker compose up -d web` |
-| Bị hỏi lại email dù đã nhập đúng | Hai lần nhập khác nhau, có thể do bộ gõ tiếng Việt hoặc phím xóa chèn ký tự ẩn. Chuyển sang tiếng Anh, gõ liền một mạch |
 | `Killed` khi dựng giao diện | Thiếu RAM. Cấp thêm RAM cho Docker rồi chạy lại lệnh đầu của bước 3 |
 | `bash\r: No such file or directory` | Đã clone thiếu hai tùy chọn `-c`. Clone lại theo bước 1 |
 | Lỗi khác | Xem log bằng `docker compose logs --tail 100 web` |
